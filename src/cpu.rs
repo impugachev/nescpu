@@ -151,23 +151,33 @@ impl Cpu {
         val
     }
 
-    fn get_operand_address(&mut self, mode: AddressingMode) -> Address {
+    fn get_operand_address(&mut self, mode: AddressingMode) -> (Address, bool) {
         match mode {
-            AddressingMode::Immediate => self.program_counter,
-            AddressingMode::ZeroPage => self.read_program() as u16,
-            AddressingMode::ZeroPage_X => self.read_program().wrapping_add(self.x_index) as u16,
-            AddressingMode::ZeroPage_Y => self.read_program().wrapping_add(self.y_index) as u16,
-            AddressingMode::Absolute => self.read_program_u16(),
-            AddressingMode::Absolute_X => self.read_program_u16().wrapping_add(self.x_index as u16),
-            AddressingMode::Absolute_Y => self.read_program_u16().wrapping_add(self.y_index as u16),
+            AddressingMode::Immediate => (self.program_counter, false),
+            AddressingMode::ZeroPage => (self.read_program() as u16, false),
+            AddressingMode::ZeroPage_X => (self.read_program().wrapping_add(self.x_index) as u16, false),
+            AddressingMode::ZeroPage_Y => (self.read_program().wrapping_add(self.y_index) as u16, false),
+            AddressingMode::Absolute => (self.read_program_u16(), false),
+            AddressingMode::Absolute_X => {
+                let base = self.read_program_u16();
+                let addr = base.wrapping_add(self.x_index as u16);
+                ((addr), (base & 0xFF00) != (addr & 0xFF00))
+            },
+            AddressingMode::Absolute_Y => {
+                let base = self.read_program_u16();
+                let addr = base.wrapping_add(self.y_index as u16);
+                (addr, (base & 0xFF00) != (addr & 0xFF00))
+            },
             AddressingMode::Indirect_X => {
                 let zero_page_addr = self.read_program().wrapping_add(self.x_index) as u16;
-                self.mem_read_u16(zero_page_addr)
-            }
+                (self.mem_read_u16(zero_page_addr), false)
+            },
             AddressingMode::Indirect_Y => {
                 let zero_page_addr = self.read_program() as u16;
-                self.mem_read_u16(zero_page_addr).wrapping_add(self.y_index as u16)
-            }
+                let base = self.mem_read_u16(zero_page_addr);
+                let addr = base.wrapping_add(self.y_index as u16);
+                (addr, (base & 0xFF00) != (addr & 0xFF00))
+            },
             AddressingMode::NoneAddressing => panic!("No addressing mode"),
         }
     }
@@ -194,7 +204,7 @@ impl Cpu {
 
     fn reset(&mut self) {
         self.status = Status::default();
-        //self.stack_pointer = 0;
+        self.stack_pointer = 0;
         self.accumulator = 0;
         self.x_index = 0;
         self.y_index = 0;
