@@ -7,7 +7,7 @@ bitflags! {
         const Zero             = 1 << 1;
         const InterruptDisable = 1 << 2;
         const Decimal          = 1 << 3;
-        const B                = 1 << 4;
+        const Break            = 1 << 4;
         const AlwaysOne        = 1 << 5;
         const Overflow         = 1 << 6;
         const Negative         = 1 << 7;
@@ -108,12 +108,14 @@ type Address = u16;
 
 impl Cpu {
     const PROGRAM_START: Address = 0xFFFC;
+    const STACK: Address = 0x0100;
+    const STACK_RESET: u8 = 0xfd;
 
     pub fn new() -> Cpu {
         Cpu {
             status: Status::default(),
             program_counter: 0,
-            stack_pointer: 0,
+            stack_pointer: Self::STACK_RESET,
             accumulator: 0,
             x_index: 0,
             y_index: 0,
@@ -137,6 +139,28 @@ impl Cpu {
         let bytes = data.to_le_bytes();
         self.mem_write(addr, bytes[0]);
         self.mem_write(addr + 1, bytes[1]);
+    }
+
+    fn stack_pop(&mut self) -> u8 {
+        self.stack_pointer = self.stack_pointer.wrapping_add(1);
+        self.mem_read(Self::STACK + self.stack_pointer as u16)
+    }
+
+    fn stack_push(&mut self, data: u8) {
+        self.mem_write(Self::STACK + self.stack_pointer as u16, data);
+        self.stack_pointer = self.stack_pointer.wrapping_sub(1)
+    }
+
+    fn stack_push_u16(&mut self, data: u16) {
+        let bytes = data.to_le_bytes();
+        self.stack_push(bytes[1]);
+        self.stack_push(bytes[0]);
+    }
+
+    fn stack_pop_u16(&mut self) -> u16 {
+        let low = self.stack_pop();
+        let high = self.stack_pop();
+        u16::from_le_bytes([low, high])
     }
 
     fn read_program(&mut self) -> u8 {
@@ -182,19 +206,235 @@ impl Cpu {
         }
     }
 
+    // Instructions
+
+    fn add_with_carry(&mut self, param: u8) {
+        let sum = self.accumulator as u16
+            + param as u16
+            + self.status.contains(Status::Carry) as u16;
+
+        let carry = sum > u8::MAX as u16;
+        self.status.set(Status::Carry, carry);
+
+        let result = sum as u8;
+        self.status.set(Status::Overflow, 
+            (param ^ result) & (result ^ self.accumulator) & 0b1000_0000 != 0);
+
+        self.load_accumulator(result);
+    }
+    fn subtract_with_carry(&mut self, param: u8) {
+        self.add_with_carry(((param as i8).wrapping_neg().wrapping_sub(1)) as u8);
+    }
+
+    fn logical_and(&mut self, param: u8) {
+        self.load_accumulator(self.accumulator & param);
+    }
+    fn exclusive_or(&mut self, param: u8) {
+        self.load_accumulator(self.accumulator ^ param);
+    }
+    fn logical_inclusive_or(&mut self, param: u8) {
+        self.load_accumulator(self.accumulator | param);
+    }
+
+    fn arithmetic_shift_left(&mut self, param: u8) {
+        let result = param << 1;
+        self.status.set(Status::Carry, param & 0b1000_0000 != 0);
+        self.load_accumulator(result);
+    }
+    fn logical_shift_right(&mut self, param: u8) {
+        self.status.set(Status::Carry, param & 0b0000_0001 != 0);
+        self.load_accumulator(param >> 1);
+    }
+
+    fn rotate_left(&mut self, param: u8) {
+        let carry = param & 0b1000_0000 != 0;
+        let result = (param << 1) | (self.status.contains(Status::Carry) as u8);
+        self.status.set(Status::Carry, carry);
+        self.load_accumulator(result);
+    }
+    fn rotate_right(&mut self, param: u8) {
+        let carry = param & 0b0000_0001 != 0;
+        let result = (param >> 1) | (self.status.contains(Status::Carry) as u8) << 7;
+        self.status.set(Status::Carry, carry);
+        self.load_accumulator(result);
+    }
+
+    fn branch_if_carry_set(&mut self, param: u8) {
+        self.branch(Status::Carry, true, param);
+    }
+    fn branch_if_carry_clear(&mut self, param: u8) {
+        self.branch(Status::Carry, false, param);
+    }
+    fn branch_if_equal(&mut self, param: u8) {
+        self.branch(Status::Zero, true, param);
+    }
+    fn branch_if_not_equal(&mut self, param: u8) {
+        self.branch(Status::Zero, false, param);
+    }
+    fn branch_if_minus(&mut self, param: u8) {
+        self.branch(Status::Negative, true, param);
+    }
+    fn branch_if_positive(&mut self, param: u8) {
+        self.branch(Status::Negative, false, param);
+    }
+    fn branch_if_overflow_set(&mut self, param: u8) {
+        self.branch(Status::Overflow, true, param);
+    }
+    fn branch_if_overflow_clear(&mut self, param: u8) {
+        self.branch(Status::Overflow, false, param);
+    }
+    fn branch(&mut self, flag: Status, expected: bool, param: u8) {
+        if self.status.contains(flag) == expected {
+            self.program_counter = self.program_counter.wrapping_add(param as u16);
+        }
+    }
+
+    fn bit_test(&mut self, param: u8) {
+        let result = self.accumulator & param;
+        self.status.set(Status::Overflow, (param & 0b0100_0000) != 0);
+        self.update_status_flags(result);
+    }
+
+    fn force_interrupt(&mut self) {
+        // self.stack_push_u16(self.program_counter);
+        // self.stack_push(self.status.bits());
+        // self.status.set(Status::Break, true);
+        panic!("BRK not implemented");
+    }
+
+    fn clear_carry_flag(&mut self) {
+        self.status.set(Status::Carry, false);
+    }
+    fn clear_decimal_mode(&mut self) {
+        self.status.set(Status::Decimal, false);
+    }
+    fn clear_interrupt_disable(&mut self) {
+        self.status.set(Status::InterruptDisable, false);
+    }
+    fn clear_overflow_flag(&mut self) {
+        self.status.set(Status::Overflow, false);
+    }
+    fn set_carry_flag(&mut self) {
+        self.status.set(Status::Carry, true);
+    }
+    fn set_decimal_mode(&mut self) {
+        self.status.set(Status::Decimal, true);
+    }
+    fn set_interrupt_disable(&mut self) {
+        self.status.set(Status::InterruptDisable, true);
+    }
+
+    fn compare(&mut self, param: u8) {
+        self.compare_impl(self.accumulator, param);
+    }
+    fn compare_x(&mut self, param: u8) {
+        self.compare_impl(self.x_index, param);
+    }
+    fn compare_y(&mut self, param: u8) {
+        self.compare_impl(self.y_index, param);
+    }
+    fn compare_impl(&mut self, register: u8, param: u8) {
+        self.status.set(Status::Carry, register >= param);
+        self.update_status_flags(register.wrapping_sub(param));
+    }
+
+    fn decrement_memory(&mut self, param: u8) {
+        self.update_status_flags(param.wrapping_sub(1));
+    }
+    fn decrement_x_index(&mut self) {
+        self.load_x_index(self.x_index.wrapping_sub(1));
+    }
+    fn decrement_y_index(&mut self) {
+        self.load_y_index(self.y_index.wrapping_sub(1));
+    }
+
+    fn increment_memory(&mut self, param: u8) {
+        self.update_status_flags(param.wrapping_add(1));
+    }
+    fn increment_x_index(&mut self) {
+        self.load_x_index(self.x_index.wrapping_add(1));
+    }
+    fn increment_y_index(&mut self) {
+        self.load_y_index(self.y_index.wrapping_add(1));
+    }
+
+    fn jump(&mut self, param: u16) {
+        self.program_counter = param;
+    }
+    fn jump_to_subroutine(&mut self, param: u16) {
+        self.stack_push_u16(self.program_counter + 2 - 1); // but why?
+        self.program_counter = param;
+    }
+
     fn load_accumulator(&mut self, param: u8) {
         self.accumulator = param;
         self.update_status_flags(self.accumulator);
+    }
+    fn load_x_index(&mut self, param: u8) {
+        self.x_index = param;
+        self.update_status_flags(self.x_index);
+    }
+    fn load_y_index(&mut self, param: u8) {
+        self.y_index = param;
+        self.update_status_flags(self.y_index);
+    }
+
+    fn no_operation(&mut self) {}
+
+    fn push_accumulator(&mut self) {
+        self.stack_push(self.accumulator);
+    }
+    fn push_processor_status(&mut self) {
+        self.stack_push(self.status.bits());
+    }
+    fn pull_accumulator(&mut self) {
+        let accumulator = self.stack_pop();
+        self.load_accumulator(accumulator);
+    }
+    fn pull_processor_status(&mut self) {
+        self.status = Status::from_bits_truncate(self.stack_pop());
+    }
+
+    fn return_from_interrupt(&mut self) {
+        self.pull_processor_status();
+        self.program_counter = self.stack_pop_u16();
+    }
+    fn return_from_subroutine(&mut self) {
+        self.program_counter = self.stack_pop_u16() + 1;
+    }
+    
+    fn store_accumulator(&mut self, param: u8) {
+        self.mem_write(param as u16, self.accumulator);
+    }
+    fn store_x_index(&mut self, param: u8) {
+        self.mem_write(param as u16, self.x_index);
+    }
+    fn store_y_index(&mut self, param: u8) {
+        self.mem_write(param as u16, self.y_index);
     }
 
     fn transfer_accumulator_to_x(&mut self) {
         self.x_index = self.accumulator;
         self.update_status_flags(self.x_index);
     }
-    
-    fn increment_x_index(&mut self) {
-        self.x_index = self.x_index.wrapping_add(1);
+    fn transfer_accumulator_to_y(&mut self) {
+        self.y_index = self.accumulator;
+        self.update_status_flags(self.y_index);
+    }
+    fn transfer_stack_pointer_to_x(&mut self) {
+        self.x_index = self.stack_pointer;
         self.update_status_flags(self.x_index);
+    }
+    fn transfer_x_to_accumulator(&mut self) {
+        self.accumulator = self.x_index;
+        self.update_status_flags(self.accumulator);
+    }
+    fn transfer_x_to_stack_pointer(&mut self) {
+        self.stack_pointer = self.x_index;
+    }
+    fn transfer_y_to_accumulator(&mut self) {
+        self.accumulator = self.y_index;
+        self.update_status_flags(self.accumulator);
     }
 
     fn update_status_flags(&mut self, value: u8) {
@@ -204,7 +444,7 @@ impl Cpu {
 
     fn reset(&mut self) {
         self.status = Status::default();
-        self.stack_pointer = 0;
+        self.stack_pointer = Self::STACK_RESET;
         self.accumulator = 0;
         self.x_index = 0;
         self.y_index = 0;
