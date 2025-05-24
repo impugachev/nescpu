@@ -485,15 +485,63 @@ impl Cpu {
         self.reset();
         self.run();
     }
-
-    // TODO:
-    // - opcodes table
-    // - dispatch table (unary/binary -> operation -> fn)
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_stack_operations() {
+        let mut cpu = Cpu::new();
+        cpu.stack_push(0x42);
+        cpu.stack_push(0x43);
+        assert_eq!(cpu.stack_pop(), 0x43);
+        assert_eq!(cpu.stack_pop(), 0x42);
+
+        cpu.stack_push_u16(0x4243);
+        assert_eq!(cpu.stack_pop_u16(), 0x4243);
+    }
+
+    #[test]
+    fn test_addressing_modes() {
+        let mut cpu = Cpu::new();
+        cpu.x_index = 1;
+        cpu.y_index = 2;
+        cpu.program_counter = 0x1000;
+        cpu.mem_write(0x1000, 0x42); // Immediate value
+        cpu.mem_write(0x0042, 0x43); // Zero page value
+        cpu.mem_write(0x0043, 0x44); // Zero page + X value
+        cpu.mem_write(0x0044, 0x45); // Zero page + Y value
+
+        let (addr, crossed) = cpu.get_operand_address(AddressingMode::Immediate);
+        assert_eq!(addr, 0x1000);
+        assert!(!crossed);
+
+        let (addr, crossed) = cpu.get_operand_address(AddressingMode::ZeroPage);
+        assert_eq!(addr, 0x42);
+        assert!(!crossed);
+
+        let (addr, crossed) = cpu.get_operand_address(AddressingMode::ZeroPage_X);
+        assert_eq!(addr, 0x43);
+        assert!(!crossed);
+
+        let (addr, crossed) = cpu.get_operand_address(AddressingMode::ZeroPage_Y);
+        assert_eq!(addr, 0x44);
+        assert!(!crossed);
+    }
+
+    #[test]
+    fn test_page_cross_detected() {
+        let mut cpu = Cpu::new();
+        cpu.x_index = 0xFF;
+        cpu.program_counter = 0x1000;
+        cpu.mem_write_u16(0x1000, 0x80FF); // Base address
+
+        let (addr, crossed) = cpu.get_operand_address(AddressingMode::Absolute_X);
+        assert_eq!(addr, 0x81FE);
+        assert!(crossed);
+    }
 
     fn run_program(program: Vec<u8>) -> Cpu {
         let mut cpu = Cpu::new();
@@ -523,5 +571,128 @@ mod test {
         assert_eq!(cpu.x_index, 0x00);
         assert!(cpu.status.contains(Status::Zero));
         assert!(!cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_arithmetic_operations() {
+        let cpu = run_program(vec![
+            0xA9, 0x50,     // LDA #$50
+            0x69, 0x50,     // ADC #$50
+            0xE9, 0x40,     // SBC #$40
+            0x00,           // BRK
+        ]);
+        assert_eq!(cpu.accumulator, 0x60);
+        assert!(cpu.status.contains(Status::Carry));
+    }
+
+    #[test]
+    fn test_logical_operations() {
+        let cpu = run_program(vec![
+            0xA9, 0xFF,     // LDA #$FF
+            0x29, 0x0F,     // AND #$0F
+            0x49, 0x05,     // EOR #$05
+            0x09, 0x70,     // ORA #$70
+            0x00,           // BRK
+        ]);
+        assert_eq!(cpu.accumulator, 0x7A);
+    }
+
+    #[test]
+    fn test_shifts_and_rotates() {
+        let cpu = run_program(vec![
+            0xA9, 0x81,     // LDA #$81
+            0x0A,           // ASL A
+            0x6A,           // ROR A
+            0x2A,           // ROL A
+            0x4A,           // LSR A
+            0x00,           // BRK
+        ]);
+        assert_eq!(cpu.accumulator, 0x40);
+        assert!(!cpu.status.contains(Status::Carry));
+    }
+
+    #[test]
+    fn test_branch_instructions() {
+        let cpu = run_program(vec![
+            0xA9, 0x00,     // LDA #$00
+            0xF0, 0x02,     // BEQ +2
+            0xA9, 0x42,     // LDA #$42
+            0x00,           // BRK
+        ]);
+        assert_eq!(cpu.accumulator, 0x00);
+
+        let cpu = run_program(vec![
+            0xA9, 0x42,     // LDA #$42
+            0xF0, 0x02,     // BEQ +2
+            0xA9, 0x00,     // LDA #$00
+            0x00,           // BRK
+        ]);
+        assert_eq!(cpu.accumulator, 0x00);
+    }
+
+    #[test]
+    fn test_status_flags() {
+        let cpu = run_program(vec![
+            0x38,           // SEC
+            0xF8,           // SED
+            0x78,           // SEI
+            0x18,           // CLC
+            0xD8,           // CLD
+            0x58,           // CLI
+            0xB8,           // CLV
+            0x00,           // BRK
+        ]);
+        assert!(!cpu.status.contains(Status::Carry));
+        assert!(!cpu.status.contains(Status::Decimal));
+        assert!(!cpu.status.contains(Status::InterruptDisable));
+        assert!(!cpu.status.contains(Status::Overflow));
+    }
+
+    #[test]
+    fn test_comparison_operations() {
+        let cpu = run_program(vec![
+            0xA9, 0x40,     // LDA #$40
+            0xA2, 0x40,     // LDX #$40
+            0xA0, 0x40,     // LDY #$40
+            0xC9, 0x40,     // CMP #$40
+            0xE0, 0x40,     // CPX #$40
+            0xC0, 0x40,     // CPY #$40
+            0x00,           // BRK
+        ]);
+        assert!(cpu.status.contains(Status::Zero));
+        assert!(cpu.status.contains(Status::Carry));
+    }
+
+    #[test]
+    fn test_transfers() {
+        let cpu = run_program(vec![
+            0xA9, 0x42,     // LDA #$42
+            0xAA,           // TAX
+            0xA8,           // TAY
+            0x8A,           // TXA
+            0x98,           // TYA
+            0xBA,           // TSX
+            0x9A,           // TXS
+            0x00,           // BRK
+        ]);
+        assert_eq!(cpu.accumulator, 0x42);
+        assert_eq!(cpu.x_index, 0x42);
+        assert_eq!(cpu.y_index, 0x42);
+    }
+
+    #[test]
+    fn test_increments_and_decrements() {
+        let cpu = run_program(vec![
+            0xA2, 0x01,     // LDX #$01
+            0xA0, 0xFF,     // LDY #$FF
+            0xE8,           // INX
+            0xC8,           // INY
+            0xCA,           // DEX
+            0x88,           // DEY
+            0x00,           // BRK
+        ]);
+        assert_eq!(cpu.x_index, 0x01);
+        assert_eq!(cpu.y_index, 0x00);
+        assert!(cpu.status.contains(Status::Zero));
     }
 }
