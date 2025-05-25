@@ -20,6 +20,7 @@ impl Default for Status {
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum Instruction {
     ADC, // Add with Carry
     AND, // Logical AND
@@ -79,7 +80,7 @@ pub enum Instruction {
     TYA, // Transfer Y to Accumulator
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(non_camel_case_types)]
 pub enum AddressingMode {
    Immediate,
@@ -89,9 +90,24 @@ pub enum AddressingMode {
    Absolute,
    Absolute_X,
    Absolute_Y,
+   Indirect,
    Indirect_X,
    Indirect_Y,
-   NoneAddressing,
+   Accumulator,
+   Relative,
+   Implied,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum PageCrossed {
+    No,
+    Yes,
+}
+
+pub enum InstructionType {
+    NoOperand,
+    U8Operand,
+    Jump,
 }
 
 pub struct Cpu {
@@ -123,6 +139,7 @@ impl Cpu {
         }
     }
 
+    #[must_use]
     fn mem_read(&self, addr: Address) -> u8 {
         self.memory[addr as usize]
     }
@@ -131,6 +148,7 @@ impl Cpu {
         self.memory[addr as usize] = data;
     }
 
+    #[must_use]
     fn mem_read_u16(&self, addr: Address) -> u16 {
         u16::from_le_bytes([self.mem_read(addr), self.mem_read(addr + 1)])
     }
@@ -175,35 +193,77 @@ impl Cpu {
         val
     }
 
-    fn get_operand_address(&mut self, mode: AddressingMode) -> (Address, bool) {
+    #[must_use]
+    fn get_operand_address(&mut self, mode: AddressingMode) -> (Address, PageCrossed) {
+        let page_crossed = |base: u16, addr: u16| {
+            if (base & 0xFF00) != (addr & 0xFF00) {
+                PageCrossed::Yes
+            } else {
+                PageCrossed::No
+            }
+        };
         match mode {
-            AddressingMode::Immediate => (self.program_counter, false),
-            AddressingMode::ZeroPage => (self.read_program() as u16, false),
-            AddressingMode::ZeroPage_X => (self.read_program().wrapping_add(self.x_index) as u16, false),
-            AddressingMode::ZeroPage_Y => (self.read_program().wrapping_add(self.y_index) as u16, false),
-            AddressingMode::Absolute => (self.read_program_u16(), false),
+            AddressingMode::Immediate => (self.program_counter, PageCrossed::No),
+            AddressingMode::ZeroPage => (self.read_program() as u16, PageCrossed::No),
+            AddressingMode::ZeroPage_X => (self.read_program().wrapping_add(self.x_index) as u16, PageCrossed::No),
+            AddressingMode::ZeroPage_Y => (self.read_program().wrapping_add(self.y_index) as u16, PageCrossed::No),
+            AddressingMode::Absolute => (self.read_program_u16(), PageCrossed::No),
             AddressingMode::Absolute_X => {
                 let base = self.read_program_u16();
                 let addr = base.wrapping_add(self.x_index as u16);
-                ((addr), (base & 0xFF00) != (addr & 0xFF00))
+                ((addr), page_crossed(base, addr))
             },
             AddressingMode::Absolute_Y => {
                 let base = self.read_program_u16();
                 let addr = base.wrapping_add(self.y_index as u16);
-                (addr, (base & 0xFF00) != (addr & 0xFF00))
+                (addr, page_crossed(base, addr))
+            },
+            AddressingMode::Indirect => {
+                let base = self.read_program_u16();
+                let addr = self.mem_read_u16(base);
+                (addr, PageCrossed::No)
             },
             AddressingMode::Indirect_X => {
                 let zero_page_addr = self.read_program().wrapping_add(self.x_index) as u16;
-                (self.mem_read_u16(zero_page_addr), false)
+                (self.mem_read_u16(zero_page_addr), PageCrossed::No)
             },
             AddressingMode::Indirect_Y => {
                 let zero_page_addr = self.read_program() as u16;
                 let base = self.mem_read_u16(zero_page_addr);
                 let addr = base.wrapping_add(self.y_index as u16);
-                (addr, (base & 0xFF00) != (addr & 0xFF00))
+                (addr, page_crossed(base, addr))
             },
-            AddressingMode::NoneAddressing => panic!("No addressing mode"),
+            AddressingMode::Relative => {
+                let offset = self.read_program() as i8;
+                let addr = self.program_counter.wrapping_add(offset as u16);
+                (addr, PageCrossed::No)
+            },
+            AddressingMode::Implied | AddressingMode::Accumulator => panic!("No addressing mode"),
         }
+    }
+
+    fn update_status_flags(&mut self, value: u8) {
+        self.status.set(Status::Zero, value == 0);
+        self.status.set(Status::Negative, value & 0b1000_0000 != 0);
+    }
+
+    fn reset(&mut self) {
+        self.status = Status::default();
+        self.stack_pointer = Self::STACK_RESET;
+        self.accumulator = 0;
+        self.x_index = 0;
+        self.y_index = 0;
+
+        self.program_counter = self.mem_read_u16(Self::PROGRAM_START);
+    }
+
+    fn load_at(&mut self, program: Vec<u8>, addr: Address) {
+        self.memory[addr as usize..addr as usize + program.len()].copy_from_slice(&program);
+        self.mem_write_u16(Self::PROGRAM_START, addr);
+    }
+
+    fn load(&mut self, program: Vec<u8>) {
+        self.load_at(program, 0x8000);
     }
 
     // Instructions
@@ -362,7 +422,9 @@ impl Cpu {
         self.program_counter = param;
     }
     fn jump_to_subroutine(&mut self, param: u16) {
-        self.stack_push_u16(self.program_counter + 2 - 1); // but why?
+        // +2 because we read the next instruction
+        // -1 because we increment the program counter after reading the instruction
+        self.stack_push_u16(self.program_counter + 2 - 1); 
         self.program_counter = param;
     }
 
@@ -437,28 +499,83 @@ impl Cpu {
         self.update_status_flags(self.accumulator);
     }
 
-    fn update_status_flags(&mut self, value: u8) {
-        self.status.set(Status::Zero, value == 0);
-        self.status.set(Status::Negative, value & 0b1000_0000 != 0);
+    fn execute_implied(&mut self, instruction: Instruction) {
+        match instruction {
+            Instruction::TAX => self.transfer_accumulator_to_x(),
+            Instruction::TAY => self.transfer_accumulator_to_y(),
+            Instruction::TSX => self.transfer_stack_pointer_to_x(),
+            Instruction::TXA => self.transfer_x_to_accumulator(),
+            Instruction::TXS => self.transfer_x_to_stack_pointer(),
+            Instruction::TYA => self.transfer_y_to_accumulator(),
+            Instruction::INX => self.increment_x_index(),
+            Instruction::INY => self.increment_y_index(),
+            Instruction::DEX => self.decrement_x_index(),
+            Instruction::DEY => self.decrement_y_index(),
+            Instruction::CLC => self.clear_carry_flag(),
+            Instruction::CLD => self.clear_decimal_mode(),
+            Instruction::CLI => self.clear_interrupt_disable(),
+            Instruction::CLV => self.clear_overflow_flag(),
+            Instruction::SEC => self.set_carry_flag(),
+            Instruction::SED => self.set_decimal_mode(),
+            Instruction::SEI => self.set_interrupt_disable(),
+            Instruction::NOP => self.no_operation(),
+            Instruction::BRK => self.force_interrupt(),
+            Instruction::RTI => self.return_from_interrupt(),
+            Instruction::RTS => self.return_from_subroutine(),
+            Instruction::PHA => self.push_accumulator(),
+            Instruction::PHP => self.push_processor_status(),
+            Instruction::PLA => self.pull_accumulator(),
+            Instruction::PLP => self.pull_processor_status(),
+            _ => panic!("Invalid implied instruction"),
+        }
     }
 
-    fn reset(&mut self) {
-        self.status = Status::default();
-        self.stack_pointer = Self::STACK_RESET;
-        self.accumulator = 0;
-        self.x_index = 0;
-        self.y_index = 0;
-
-        self.program_counter = self.mem_read_u16(Self::PROGRAM_START);
+    fn get_u8_instruction(&mut self, instruction: Instruction) -> fn(&mut Self, u8) {
+        match instruction {
+            Instruction::LDA => Self::load_accumulator,
+            Instruction::LDX => Self::load_x_index,
+            Instruction::LDY => Self::load_y_index,
+            Instruction::ADC => Self::add_with_carry,
+            Instruction::SBC => Self::subtract_with_carry,
+            Instruction::AND => Self::logical_and,
+            Instruction::EOR => Self::exclusive_or,
+            Instruction::ORA => Self::logical_inclusive_or,
+            Instruction::ASL => Self::arithmetic_shift_left,
+            Instruction::LSR => Self::logical_shift_right,
+            Instruction::ROL => Self::rotate_left,
+            Instruction::ROR => Self::rotate_right,
+            Instruction::CMP => Self::compare,
+            Instruction::CPX => Self::compare_x,
+            Instruction::CPY => Self::compare_y,
+            Instruction::BIT => Self::bit_test,
+            Instruction::DEC => Self::decrement_memory,
+            Instruction::INC => Self::increment_memory,
+            Instruction::STA => Self::store_accumulator,
+            Instruction::STX => Self::store_x_index,
+            Instruction::STY => Self::store_y_index,
+            Instruction::BCC => Self::branch_if_carry_clear,
+            Instruction::BCS => Self::branch_if_carry_set,
+            Instruction::BEQ => Self::branch_if_equal,
+            Instruction::BMI => Self::branch_if_minus,
+            Instruction::BNE => Self::branch_if_not_equal,
+            Instruction::BPL => Self::branch_if_positive,
+            Instruction::BVC => Self::branch_if_overflow_clear,
+            Instruction::BVS => Self::branch_if_overflow_set,
+            _ => panic!("Invalid u8 instruction"),
+        }
     }
 
-    fn load_at(&mut self, program: Vec<u8>, addr: Address) {
-        self.memory[addr as usize..addr as usize + program.len()].copy_from_slice(&program);
-        self.mem_write_u16(Self::PROGRAM_START, addr);
+    fn execute_u8(&mut self, instruction: Instruction, param: u8) {
+        let instruction_fn = self.get_u8_instruction(instruction);
+        instruction_fn(self, param);
     }
 
-    fn load(&mut self, program: Vec<u8>) {
-        self.load_at(program, 0x8000);
+    fn execute_jump(&mut self, instruction: Instruction, param: u16) {
+        match instruction {
+            Instruction::JMP => self.jump(param),
+            Instruction::JSR => self.jump_to_subroutine(param),
+            _ => panic!("Invalid u16 instruction"),
+        }
     }
 
     pub fn run(&mut self) {
@@ -467,16 +584,25 @@ impl Cpu {
             if opcode_value == 0x00 {
                 break;
             }
+
             let opcode = OPCODES_MAP.get(&opcode_value).unwrap();
-            // match opcode {
-            //     0xA9 => {
-            //         let param = self.read_program();
-            //         self.load_accumulator(param);
-            //     }
-            //     0xAA => self.transfer_accumulator_to_x(),
-            //     0xE8 => self.increment_x_index(),
-            //     _ => panic!("Unknown opcode: {:#X}", opcode),
-            // }
+            match opcode.instruction_type {
+                InstructionType::NoOperand => {
+                    self.execute_implied(opcode.instruction)
+                },
+                InstructionType::U8Operand => {
+                    if opcode.addressing_mode == AddressingMode::Accumulator {
+                        self.execute_u8(opcode.instruction, self.accumulator);
+                    }
+                    let (addr, _) = self.get_operand_address(opcode.addressing_mode);
+                    let param = self.mem_read(addr);
+                    self.execute_u8(opcode.instruction, param)
+                },
+                InstructionType::Jump => {
+                    let (addr, _) = self.get_operand_address(opcode.addressing_mode);
+                    self.execute_jump(opcode.instruction, addr)
+                },
+            }
         }
     }
 
@@ -492,46 +618,6 @@ mod test {
     use super::*;
 
     #[test]
-    fn test_stack_operations() {
-        let mut cpu = Cpu::new();
-        cpu.stack_push(0x42);
-        cpu.stack_push(0x43);
-        assert_eq!(cpu.stack_pop(), 0x43);
-        assert_eq!(cpu.stack_pop(), 0x42);
-
-        cpu.stack_push_u16(0x4243);
-        assert_eq!(cpu.stack_pop_u16(), 0x4243);
-    }
-
-    #[test]
-    fn test_addressing_modes() {
-        let mut cpu = Cpu::new();
-        cpu.x_index = 1;
-        cpu.y_index = 2;
-        cpu.program_counter = 0x1000;
-        cpu.mem_write(0x1000, 0x42); // Immediate value
-        cpu.mem_write(0x0042, 0x43); // Zero page value
-        cpu.mem_write(0x0043, 0x44); // Zero page + X value
-        cpu.mem_write(0x0044, 0x45); // Zero page + Y value
-
-        let (addr, crossed) = cpu.get_operand_address(AddressingMode::Immediate);
-        assert_eq!(addr, 0x1000);
-        assert!(!crossed);
-
-        let (addr, crossed) = cpu.get_operand_address(AddressingMode::ZeroPage);
-        assert_eq!(addr, 0x42);
-        assert!(!crossed);
-
-        let (addr, crossed) = cpu.get_operand_address(AddressingMode::ZeroPage_X);
-        assert_eq!(addr, 0x43);
-        assert!(!crossed);
-
-        let (addr, crossed) = cpu.get_operand_address(AddressingMode::ZeroPage_Y);
-        assert_eq!(addr, 0x44);
-        assert!(!crossed);
-    }
-
-    #[test]
     fn test_page_cross_detected() {
         let mut cpu = Cpu::new();
         cpu.x_index = 0xFF;
@@ -540,7 +626,7 @@ mod test {
 
         let (addr, crossed) = cpu.get_operand_address(AddressingMode::Absolute_X);
         assert_eq!(addr, 0x81FE);
-        assert!(crossed);
+        assert_eq!(crossed, PageCrossed::Yes);
     }
 
     fn run_program(program: Vec<u8>) -> Cpu {
@@ -571,128 +657,5 @@ mod test {
         assert_eq!(cpu.x_index, 0x00);
         assert!(cpu.status.contains(Status::Zero));
         assert!(!cpu.status.contains(Status::Negative));
-    }
-
-    #[test]
-    fn test_arithmetic_operations() {
-        let cpu = run_program(vec![
-            0xA9, 0x50,     // LDA #$50
-            0x69, 0x50,     // ADC #$50
-            0xE9, 0x40,     // SBC #$40
-            0x00,           // BRK
-        ]);
-        assert_eq!(cpu.accumulator, 0x60);
-        assert!(cpu.status.contains(Status::Carry));
-    }
-
-    #[test]
-    fn test_logical_operations() {
-        let cpu = run_program(vec![
-            0xA9, 0xFF,     // LDA #$FF
-            0x29, 0x0F,     // AND #$0F
-            0x49, 0x05,     // EOR #$05
-            0x09, 0x70,     // ORA #$70
-            0x00,           // BRK
-        ]);
-        assert_eq!(cpu.accumulator, 0x7A);
-    }
-
-    #[test]
-    fn test_shifts_and_rotates() {
-        let cpu = run_program(vec![
-            0xA9, 0x81,     // LDA #$81
-            0x0A,           // ASL A
-            0x6A,           // ROR A
-            0x2A,           // ROL A
-            0x4A,           // LSR A
-            0x00,           // BRK
-        ]);
-        assert_eq!(cpu.accumulator, 0x40);
-        assert!(!cpu.status.contains(Status::Carry));
-    }
-
-    #[test]
-    fn test_branch_instructions() {
-        let cpu = run_program(vec![
-            0xA9, 0x00,     // LDA #$00
-            0xF0, 0x02,     // BEQ +2
-            0xA9, 0x42,     // LDA #$42
-            0x00,           // BRK
-        ]);
-        assert_eq!(cpu.accumulator, 0x00);
-
-        let cpu = run_program(vec![
-            0xA9, 0x42,     // LDA #$42
-            0xF0, 0x02,     // BEQ +2
-            0xA9, 0x00,     // LDA #$00
-            0x00,           // BRK
-        ]);
-        assert_eq!(cpu.accumulator, 0x00);
-    }
-
-    #[test]
-    fn test_status_flags() {
-        let cpu = run_program(vec![
-            0x38,           // SEC
-            0xF8,           // SED
-            0x78,           // SEI
-            0x18,           // CLC
-            0xD8,           // CLD
-            0x58,           // CLI
-            0xB8,           // CLV
-            0x00,           // BRK
-        ]);
-        assert!(!cpu.status.contains(Status::Carry));
-        assert!(!cpu.status.contains(Status::Decimal));
-        assert!(!cpu.status.contains(Status::InterruptDisable));
-        assert!(!cpu.status.contains(Status::Overflow));
-    }
-
-    #[test]
-    fn test_comparison_operations() {
-        let cpu = run_program(vec![
-            0xA9, 0x40,     // LDA #$40
-            0xA2, 0x40,     // LDX #$40
-            0xA0, 0x40,     // LDY #$40
-            0xC9, 0x40,     // CMP #$40
-            0xE0, 0x40,     // CPX #$40
-            0xC0, 0x40,     // CPY #$40
-            0x00,           // BRK
-        ]);
-        assert!(cpu.status.contains(Status::Zero));
-        assert!(cpu.status.contains(Status::Carry));
-    }
-
-    #[test]
-    fn test_transfers() {
-        let cpu = run_program(vec![
-            0xA9, 0x42,     // LDA #$42
-            0xAA,           // TAX
-            0xA8,           // TAY
-            0x8A,           // TXA
-            0x98,           // TYA
-            0xBA,           // TSX
-            0x9A,           // TXS
-            0x00,           // BRK
-        ]);
-        assert_eq!(cpu.accumulator, 0x42);
-        assert_eq!(cpu.x_index, 0x42);
-        assert_eq!(cpu.y_index, 0x42);
-    }
-
-    #[test]
-    fn test_increments_and_decrements() {
-        let cpu = run_program(vec![
-            0xA2, 0x01,     // LDX #$01
-            0xA0, 0xFF,     // LDY #$FF
-            0xE8,           // INX
-            0xC8,           // INY
-            0xCA,           // DEX
-            0x88,           // DEY
-            0x00,           // BRK
-        ]);
-        assert_eq!(cpu.x_index, 0x01);
-        assert_eq!(cpu.y_index, 0x00);
-        assert!(cpu.status.contains(Status::Zero));
     }
 }

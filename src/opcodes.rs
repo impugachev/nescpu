@@ -1,5 +1,6 @@
 use crate::cpu::AddressingMode;
 use crate::cpu::Instruction;
+use crate::cpu::InstructionType;
 use std::collections::HashMap;
 
 pub struct OpCode {
@@ -7,19 +8,27 @@ pub struct OpCode {
     pub instruction: Instruction,
     pub len: u8,
     pub cycles: u8,
-    pub mode: AddressingMode,
+    pub addressing_mode: AddressingMode,
     pub page_penalty: bool,
+    pub instruction_type: InstructionType,
 }
 
 impl OpCode {
-    fn new(code: u8, instruction: Instruction, len: u8, cycles: u8, mode: AddressingMode) -> Self {
+    fn new(code: u8, instruction: Instruction, len: u8, cycles: u8, addressing_mode: AddressingMode) -> Self {
+        let instruction_type = match len {
+            1 => InstructionType::NoOperand,
+            2 => InstructionType::U8Operand,
+            3 => InstructionType::Jump,
+            _ => panic!("Invalid instruction length"),
+        };
         OpCode {
             code,
             instruction,
             len,
             cycles,
-            mode,
+            addressing_mode,
             page_penalty: false,
+            instruction_type,
         }
     }
 
@@ -54,30 +63,30 @@ lazy_static! {
         OpCode::with_page_penalty(0x31, Instruction::AND, 2, 5, AddressingMode::Indirect_Y),
 
         // ASL - Arithmetic Shift Left
-        OpCode::new(0x0A, Instruction::ASL, 1, 2, AddressingMode::NoneAddressing), // Accumulator
+        OpCode::new(0x0A, Instruction::ASL, 1, 2, AddressingMode::Accumulator),
         OpCode::new(0x06, Instruction::ASL, 2, 5, AddressingMode::ZeroPage),
         OpCode::new(0x16, Instruction::ASL, 2, 6, AddressingMode::ZeroPage_X),
         OpCode::new(0x0E, Instruction::ASL, 3, 6, AddressingMode::Absolute),
         OpCode::new(0x1E, Instruction::ASL, 3, 7, AddressingMode::Absolute_X),
 
         // Branch Instructions
-        OpCode::new(0x90, Instruction::BCC, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::NoneAddressing),
-        OpCode::new(0xB0, Instruction::BCS, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::NoneAddressing),
-        OpCode::new(0xF0, Instruction::BEQ, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::NoneAddressing),
+        OpCode::new(0x90, Instruction::BCC, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::Relative),
+        OpCode::new(0xB0, Instruction::BCS, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::Relative),
+        OpCode::new(0xF0, Instruction::BEQ, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::Relative),
         OpCode::new(0x24, Instruction::BIT, 2, 3, AddressingMode::ZeroPage),
         OpCode::new(0x2C, Instruction::BIT, 3, 4, AddressingMode::Absolute),
-        OpCode::new(0x30, Instruction::BMI, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::NoneAddressing),
-        OpCode::new(0xD0, Instruction::BNE, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::NoneAddressing),
-        OpCode::new(0x10, Instruction::BPL, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::NoneAddressing),
-        OpCode::new(0x00, Instruction::BRK, 1, 7, AddressingMode::NoneAddressing),
-        OpCode::new(0x50, Instruction::BVC, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::NoneAddressing),
-        OpCode::new(0x70, Instruction::BVS, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::NoneAddressing),
+        OpCode::new(0x30, Instruction::BMI, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::Relative),
+        OpCode::new(0xD0, Instruction::BNE, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::Relative),
+        OpCode::new(0x10, Instruction::BPL, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::Relative),
+        OpCode::new(0x00, Instruction::BRK, 1, 7, AddressingMode::Implied),
+        OpCode::new(0x50, Instruction::BVC, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::Relative),
+        OpCode::new(0x70, Instruction::BVS, 2, 2/*+1 if branch succeeds,+2 if to new page*/, AddressingMode::Relative),
 
         // Status Flag Changes
-        OpCode::new(0x18, Instruction::CLC, 1, 2, AddressingMode::NoneAddressing),
-        OpCode::new(0xD8, Instruction::CLD, 1, 2, AddressingMode::NoneAddressing),
-        OpCode::new(0x58, Instruction::CLI, 1, 2, AddressingMode::NoneAddressing),
-        OpCode::new(0xB8, Instruction::CLV, 1, 2, AddressingMode::NoneAddressing),
+        OpCode::new(0x18, Instruction::CLC, 1, 2, AddressingMode::Implied),
+        OpCode::new(0xD8, Instruction::CLD, 1, 2, AddressingMode::Implied),
+        OpCode::new(0x58, Instruction::CLI, 1, 2, AddressingMode::Implied),
+        OpCode::new(0xB8, Instruction::CLV, 1, 2, AddressingMode::Implied),
 
         // Compare Operations
         OpCode::new(0xC9, Instruction::CMP, 2, 2, AddressingMode::Immediate),
@@ -103,8 +112,8 @@ lazy_static! {
         OpCode::new(0xCE, Instruction::DEC, 3, 6, AddressingMode::Absolute),
         OpCode::new(0xDE, Instruction::DEC, 3, 7, AddressingMode::Absolute_X),
 
-        OpCode::new(0xCA, Instruction::DEX, 1, 2, AddressingMode::NoneAddressing),
-        OpCode::new(0x88, Instruction::DEY, 1, 2, AddressingMode::NoneAddressing),
+        OpCode::new(0xCA, Instruction::DEX, 1, 2, AddressingMode::Implied),
+        OpCode::new(0x88, Instruction::DEY, 1, 2, AddressingMode::Implied),
 
         // EOR - Exclusive OR
         OpCode::new(0x49, Instruction::EOR, 2, 2, AddressingMode::Immediate),
@@ -122,12 +131,12 @@ lazy_static! {
         OpCode::new(0xEE, Instruction::INC, 3, 6, AddressingMode::Absolute),
         OpCode::new(0xFE, Instruction::INC, 3, 7, AddressingMode::Absolute_X),
 
-        OpCode::new(0xe8, Instruction::INX, 1, 2, AddressingMode::NoneAddressing),
-        OpCode::new(0xC8, Instruction::INY, 1, 2, AddressingMode::NoneAddressing),
+        OpCode::new(0xe8, Instruction::INX, 1, 2, AddressingMode::Implied),
+        OpCode::new(0xC8, Instruction::INY, 1, 2, AddressingMode::Implied),
 
         // Jump & Subroutine Operations
         OpCode::new(0x4C, Instruction::JMP, 3, 3, AddressingMode::Absolute),
-        OpCode::new(0x6C, Instruction::JMP, 3, 5, AddressingMode::Indirect_X),
+        OpCode::new(0x6C, Instruction::JMP, 3, 5, AddressingMode::Indirect),
         OpCode::new(0x20, Instruction::JSR, 3, 6, AddressingMode::Absolute),
 
         // Load Operations
@@ -155,13 +164,13 @@ lazy_static! {
         OpCode::with_page_penalty(0xBC, Instruction::LDY, 3, 4, AddressingMode::Absolute_X),
 
         // LSR - Logical Shift Right
-        OpCode::new(0x4A, Instruction::LSR, 1, 2, AddressingMode::NoneAddressing), // Accumulator
+        OpCode::new(0x4A, Instruction::LSR, 1, 2, AddressingMode::Accumulator),
         OpCode::new(0x46, Instruction::LSR, 2, 5, AddressingMode::ZeroPage),
         OpCode::new(0x56, Instruction::LSR, 2, 6, AddressingMode::ZeroPage_X),
         OpCode::new(0x4E, Instruction::LSR, 3, 6, AddressingMode::Absolute),
         OpCode::new(0x5E, Instruction::LSR, 3, 7, AddressingMode::Absolute_X),
 
-        OpCode::new(0xEA, Instruction::NOP, 1, 2, AddressingMode::NoneAddressing),
+        OpCode::new(0xEA, Instruction::NOP, 1, 2, AddressingMode::Implied),
 
         // ORA - Logical Inclusive OR 
         OpCode::new(0x09, Instruction::ORA, 2, 2, AddressingMode::Immediate),
@@ -174,27 +183,27 @@ lazy_static! {
         OpCode::with_page_penalty(0x11, Instruction::ORA, 2, 5, AddressingMode::Indirect_Y),
 
         // Stack Operations
-        OpCode::new(0x48, Instruction::PHA, 1, 3, AddressingMode::NoneAddressing),
-        OpCode::new(0x08, Instruction::PHP, 1, 3, AddressingMode::NoneAddressing),
-        OpCode::new(0x68, Instruction::PLA, 1, 4, AddressingMode::NoneAddressing),
-        OpCode::new(0x28, Instruction::PLP, 1, 4, AddressingMode::NoneAddressing),
+        OpCode::new(0x48, Instruction::PHA, 1, 3, AddressingMode::Implied),
+        OpCode::new(0x08, Instruction::PHP, 1, 3, AddressingMode::Implied),
+        OpCode::new(0x68, Instruction::PLA, 1, 4, AddressingMode::Implied),
+        OpCode::new(0x28, Instruction::PLP, 1, 4, AddressingMode::Implied),
 
         // ROL - Rotate Left
-        OpCode::new(0x2A, Instruction::ROL, 1, 2, AddressingMode::NoneAddressing), // Accumulator
+        OpCode::new(0x2A, Instruction::ROL, 1, 2, AddressingMode::Accumulator),
         OpCode::new(0x26, Instruction::ROL, 2, 5, AddressingMode::ZeroPage),
         OpCode::new(0x36, Instruction::ROL, 2, 6, AddressingMode::ZeroPage_X),
         OpCode::new(0x2E, Instruction::ROL, 3, 6, AddressingMode::Absolute),
         OpCode::new(0x3E, Instruction::ROL, 3, 7, AddressingMode::Absolute_X),
 
         // ROR - Rotate Right
-        OpCode::new(0x6A, Instruction::ROR, 1, 2, AddressingMode::NoneAddressing), // Accumulator
+        OpCode::new(0x6A, Instruction::ROR, 1, 2, AddressingMode::Accumulator),
         OpCode::new(0x66, Instruction::ROR, 2, 5, AddressingMode::ZeroPage),
         OpCode::new(0x76, Instruction::ROR, 2, 6, AddressingMode::ZeroPage_X),
         OpCode::new(0x6E, Instruction::ROR, 3, 6, AddressingMode::Absolute),
         OpCode::new(0x7E, Instruction::ROR, 3, 7, AddressingMode::Absolute_X),
 
-        OpCode::new(0x40, Instruction::RTI, 1, 6, AddressingMode::NoneAddressing),
-        OpCode::new(0x60, Instruction::RTS, 1, 6, AddressingMode::NoneAddressing),
+        OpCode::new(0x40, Instruction::RTI, 1, 6, AddressingMode::Implied),
+        OpCode::new(0x60, Instruction::RTS, 1, 6, AddressingMode::Implied),
 
         // SBC - Subtract with Carry
         OpCode::new(0xE9, Instruction::SBC, 2, 2, AddressingMode::Immediate),
@@ -207,9 +216,9 @@ lazy_static! {
         OpCode::with_page_penalty(0xF1, Instruction::SBC, 2, 5, AddressingMode::Indirect_Y),
 
         // Status Flag Changes
-        OpCode::new(0x38, Instruction::SEC, 1, 2, AddressingMode::NoneAddressing),
-        OpCode::new(0xF8, Instruction::SED, 1, 2, AddressingMode::NoneAddressing),
-        OpCode::new(0x78, Instruction::SEI, 1, 2, AddressingMode::NoneAddressing),
+        OpCode::new(0x38, Instruction::SEC, 1, 2, AddressingMode::Implied),
+        OpCode::new(0xF8, Instruction::SED, 1, 2, AddressingMode::Implied),
+        OpCode::new(0x78, Instruction::SEI, 1, 2, AddressingMode::Implied),
 
         // Store Operations 
         OpCode::new(0x85, Instruction::STA, 2, 3, AddressingMode::ZeroPage),
@@ -229,12 +238,12 @@ lazy_static! {
         OpCode::new(0x8C, Instruction::STY, 3, 4, AddressingMode::Absolute),
 
         // Register Transfer Operations
-        OpCode::new(0xaa, Instruction::TAX, 1, 2, AddressingMode::NoneAddressing),
-        OpCode::new(0xA8, Instruction::TAY, 1, 2, AddressingMode::NoneAddressing),
-        OpCode::new(0xBA, Instruction::TSX, 1, 2, AddressingMode::NoneAddressing),
-        OpCode::new(0x8A, Instruction::TXA, 1, 2, AddressingMode::NoneAddressing),
-        OpCode::new(0x9A, Instruction::TXS, 1, 2, AddressingMode::NoneAddressing),
-        OpCode::new(0x98, Instruction::TYA, 1, 2, AddressingMode::NoneAddressing),
+        OpCode::new(0xaa, Instruction::TAX, 1, 2, AddressingMode::Implied),
+        OpCode::new(0xA8, Instruction::TAY, 1, 2, AddressingMode::Implied),
+        OpCode::new(0xBA, Instruction::TSX, 1, 2, AddressingMode::Implied),
+        OpCode::new(0x8A, Instruction::TXA, 1, 2, AddressingMode::Implied),
+        OpCode::new(0x9A, Instruction::TXS, 1, 2, AddressingMode::Implied),
+        OpCode::new(0x98, Instruction::TYA, 1, 2, AddressingMode::Implied),
     ];
 
 
