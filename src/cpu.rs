@@ -203,7 +203,11 @@ impl Cpu {
             }
         };
         match mode {
-            AddressingMode::Immediate => (self.program_counter, PageCrossed::No),
+            AddressingMode::Immediate => {
+                let addr = self.program_counter;
+                self.program_counter += 1;
+                (addr, PageCrossed::No)
+            },
             AddressingMode::ZeroPage => (self.read_program() as u16, PageCrossed::No),
             AddressingMode::ZeroPage_X => (self.read_program().wrapping_add(self.x_index) as u16, PageCrossed::No),
             AddressingMode::ZeroPage_Y => (self.read_program().wrapping_add(self.y_index) as u16, PageCrossed::No),
@@ -629,7 +633,8 @@ mod test {
         assert_eq!(crossed, PageCrossed::Yes);
     }
 
-    fn run_program(program: Vec<u8>) -> Cpu {
+    fn run_program(mut program: Vec<u8>) -> Cpu {
+        program.push(0); // BRK
         let mut cpu = Cpu::new();
         cpu.load_and_run(program);
         cpu
@@ -637,25 +642,61 @@ mod test {
 
     #[test]
     fn test_load_accumulator() {
-        let cpu = run_program(vec![0xA9, 0x42, 0x00]); // LDA #$42, BRK
-        assert_eq!(cpu.accumulator, 0x42);
+        let value = 0x42;
+        let cpu = run_program(vec![0xA9, value]); // LDA value
+        assert_eq!(cpu.accumulator, value);
         assert!(!cpu.status.contains(Status::Zero));
         assert!(!cpu.status.contains(Status::Negative));
     }
 
     #[test]
     fn test_transfer_accumulator_to_x() {
-        let cpu = run_program(vec![0xA9, 0x42, 0xAA, 0x00]); // LDA #$42, TAX, BRK
-        assert_eq!(cpu.x_index, 0x42);
+        let value = 0x42;
+        let cpu = run_program(vec![0xA9, value, 0xAA]); // LDA value, TAX
+        assert_eq!(cpu.x_index, value);
         assert!(!cpu.status.contains(Status::Zero));
         assert!(!cpu.status.contains(Status::Negative));
     }
 
     #[test]
     fn test_increment_x_index() {
-        let cpu = run_program(vec![0xA9, 0xFF, 0xAA, 0xE8, 0x00]); // LDA #$FF, TAX, INX, BRK
+        let cpu = run_program(vec![0xA9, 0xFF, 0xAA, 0xE8]); // LDA #$FF, TAX, INX
         assert_eq!(cpu.x_index, 0x00);
         assert!(cpu.status.contains(Status::Zero));
         assert!(!cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_add_with_carry_to_zero_sets_no_flags() {
+        let value = 0x42;
+        let cpu = run_program(vec![0x69, value]); // ADC value
+        assert_eq!(cpu.accumulator, value);
+        assert!(!cpu.status.contains(Status::Carry));
+        assert!(!cpu.status.contains(Status::Overflow));
+    }
+
+    #[test]
+    fn test_add_with_carry_adds_carry() {
+        let value = 0x42;
+        let cpu = run_program(vec![0x38, 0x69, value]); // SEC, ADC value
+        assert_eq!(cpu.accumulator, value + 1);
+        assert!(!cpu.status.contains(Status::Carry));
+        assert!(!cpu.status.contains(Status::Overflow));
+    }
+
+    #[test]
+    fn test_add_with_carry_sets_carry_flag() {
+        let cpu = run_program(vec![0xA9, 0xFF, 0x69, 1]); // LDA #$FF, ADC #$1
+        assert_eq!(cpu.accumulator, 0);
+        assert!(cpu.status.contains(Status::Carry));
+        assert!(!cpu.status.contains(Status::Overflow));
+    }
+
+    #[test]
+    fn test_add_with_carry_sets_overflow_flag() {
+        let cpu = run_program(vec![0xA9, 0x7F, 0x69, 2]); // LDA #$7F, ADC #$2
+        assert_eq!(cpu.accumulator, 0x81);
+        assert!(!cpu.status.contains(Status::Carry));
+        assert!(cpu.status.contains(Status::Overflow));
     }
 }
