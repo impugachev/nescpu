@@ -109,6 +109,7 @@ pub enum InstructionType {
     NoOperand,
     U8Operand,
     Jump,
+    Store,
 }
 
 pub struct Cpu {
@@ -598,16 +599,12 @@ impl Cpu {
                 },
                 InstructionType::U8Operand => { 
                     let (addr, _) = self.get_operand_address(opcode.addressing_mode);
-                    // Store instructions need the address, not the value
-                    match opcode.instruction {
-                        Instruction::STA | Instruction::STX | Instruction::STY => {
-                            self.execute_store(opcode.instruction, addr);
-                        },
-                        _ => {
                             let param = self.mem_read(addr);
                             self.execute_u8(opcode.instruction, param);
-                        }
-                    }
+                        },
+                InstructionType::Store => {
+                    let (addr, _) = self.get_operand_address(opcode.addressing_mode);
+                    self.execute_store(opcode.instruction, addr);
                 },
                 InstructionType::Jump => {
                     let (addr, _) = self.get_operand_address(opcode.addressing_mode);

@@ -17,6 +17,7 @@ impl OpCode {
     fn new(code: u8, instruction: Instruction, len: u8, cycles: u8, addressing_mode: AddressingMode) -> Self {
         let instruction_type = match instruction {
             Instruction::JMP | Instruction::JSR => InstructionType::Jump,
+            Instruction::STA | Instruction::STX | Instruction::STY => InstructionType::Store,
             // All other instructions follow length-based classification
             _ => match len {
                 1 => InstructionType::NoOperand,
