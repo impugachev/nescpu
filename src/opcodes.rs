@@ -18,6 +18,7 @@ impl OpCode {
         let instruction_type = match instruction {
             Instruction::JMP | Instruction::JSR => InstructionType::Jump,
             Instruction::STA | Instruction::STX | Instruction::STY => InstructionType::Store,
+            Instruction::DEC | Instruction::INC => InstructionType::MemoryModify,
             // All other instructions follow length-based classification
             _ => match len {
                 1 => InstructionType::NoOperand,

@@ -110,6 +110,7 @@ pub enum InstructionType {
     U8Operand,
     Jump,
     Store,
+    MemoryModify,
 }
 
 pub struct Cpu {
@@ -404,8 +405,10 @@ impl Cpu {
         self.update_status_flags(register.wrapping_sub(param));
     }
 
-    fn decrement_memory(&mut self, param: u8) {
-        self.update_status_flags(param.wrapping_sub(1));
+    fn decrement_memory(&mut self, param: u8) -> u8 {
+        let result = param.wrapping_sub(1);
+        self.update_status_flags(result);
+        result
     }
     fn decrement_x_index(&mut self) {
         self.load_x_index(self.x_index.wrapping_sub(1));
@@ -414,8 +417,10 @@ impl Cpu {
         self.load_y_index(self.y_index.wrapping_sub(1));
     }
 
-    fn increment_memory(&mut self, param: u8) {
-        self.update_status_flags(param.wrapping_add(1));
+    fn increment_memory(&mut self, param: u8) -> u8 {
+        let result = param.wrapping_add(1);
+        self.update_status_flags(result);
+        result
     }
     fn increment_x_index(&mut self) {
         self.load_x_index(self.x_index.wrapping_add(1));
@@ -544,8 +549,6 @@ impl Cpu {
             Instruction::CPX => Self::compare_x,
             Instruction::CPY => Self::compare_y,
             Instruction::BIT => Self::bit_test,
-            Instruction::DEC => Self::decrement_memory,
-            Instruction::INC => Self::increment_memory,
             Instruction::BCC => Self::branch_if_carry_clear,
             Instruction::BCS => Self::branch_if_carry_set,
             Instruction::BEQ => Self::branch_if_equal,
@@ -558,9 +561,24 @@ impl Cpu {
         }
     }
 
+    fn get_memory_modify_instruction(&mut self, instruction: Instruction) -> fn(&mut Self, u8) -> u8 {
+        match instruction {
+            Instruction::DEC => Self::decrement_memory,
+            Instruction::INC => Self::increment_memory,
+            _ => panic!("Invalid memory modify instruction"),
+        }
+    }
+
     fn execute_u8(&mut self, instruction: Instruction, param: u8) {
         let instruction_fn = self.get_u8_instruction(instruction);
         instruction_fn(self, param);
+    }
+
+    fn execute_memory_modify(&mut self, instruction: Instruction, addr: u16) {
+        let param = self.mem_read(addr);
+        let instruction_fn = self.get_memory_modify_instruction(instruction);
+        let result = instruction_fn(self, param);
+        self.mem_write(addr, result);
     }
 
     fn execute_store(&mut self, instruction: Instruction, addr: u16) {
@@ -597,11 +615,11 @@ impl Cpu {
                         self.execute_implied(opcode.instruction)
                     }
                 },
-                InstructionType::U8Operand => { 
+                InstructionType::U8Operand => {
                     let (addr, _) = self.get_operand_address(opcode.addressing_mode);
-                            let param = self.mem_read(addr);
-                            self.execute_u8(opcode.instruction, param);
-                        },
+                    let param = self.mem_read(addr);
+                    self.execute_u8(opcode.instruction, param);
+                },
                 InstructionType::Store => {
                     let (addr, _) = self.get_operand_address(opcode.addressing_mode);
                     self.execute_store(opcode.instruction, addr);
@@ -609,6 +627,10 @@ impl Cpu {
                 InstructionType::Jump => {
                     let (addr, _) = self.get_operand_address(opcode.addressing_mode);
                     self.execute_jump(opcode.instruction, addr)
+                },
+                InstructionType::MemoryModify => {
+                    let (addr, _) = self.get_operand_address(opcode.addressing_mode);
+                    self.execute_memory_modify(opcode.instruction, addr);
                 },
             }
         }
@@ -1550,6 +1572,136 @@ mod test {
         let cpu = run_program(vec![0x38, 0xA9, 0x02, 0x6A]); // SEC, LDA #$02, ROR A
         assert_eq!(cpu.accumulator, 0x81);
         assert!(!cpu.status.contains(Status::Carry));
+        assert!(cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_increment_memory_zero_page() {
+        let mut cpu = Cpu::new();
+        cpu.mem_write(0x80, 0x41);
+        cpu.load_and_run(vec![0xE6, 0x80, 0x00]); // INC $80, BRK
+        assert_eq!(cpu.mem_read(0x80), 0x42);
+        assert!(!cpu.status.contains(Status::Zero));
+        assert!(!cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_increment_memory_zero_page_x() {
+        let mut cpu = Cpu::new();
+        cpu.mem_write(0x85, 0x41);
+        cpu.load_and_run(vec![0xA2, 0x05, 0xF6, 0x80, 0x00]); // LDX #$05, INC $80,X, BRK
+        assert_eq!(cpu.mem_read(0x85), 0x42);
+        assert!(!cpu.status.contains(Status::Zero));
+        assert!(!cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_increment_memory_absolute() {
+        let mut cpu = Cpu::new();
+        cpu.mem_write(0x1234, 0x41);
+        cpu.load_and_run(vec![0xEE, 0x34, 0x12, 0x00]); // INC $1234, BRK
+        assert_eq!(cpu.mem_read(0x1234), 0x42);
+        assert!(!cpu.status.contains(Status::Zero));
+        assert!(!cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_increment_memory_absolute_x() {
+        let mut cpu = Cpu::new();
+        cpu.mem_write(0x1239, 0x41);
+        cpu.load_and_run(vec![0xA2, 0x05, 0xFE, 0x34, 0x12, 0x00]); // LDX #$05, INC $1234,X, BRK
+        assert_eq!(cpu.mem_read(0x1239), 0x42);
+        assert!(!cpu.status.contains(Status::Zero));
+        assert!(!cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_increment_memory_wraparound() {
+        let mut cpu = Cpu::new();
+        cpu.mem_write(0x80, 0xFF);
+        cpu.load_and_run(vec![0xE6, 0x80, 0x00]); // INC $80, BRK
+        assert_eq!(cpu.mem_read(0x80), 0x00);
+        assert!(cpu.status.contains(Status::Zero));
+        assert!(!cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_increment_memory_sets_negative_flag() {
+        let mut cpu = Cpu::new();
+        cpu.mem_write(0x80, 0x7F);
+        cpu.load_and_run(vec![0xE6, 0x80, 0x00]); // INC $80, BRK
+        assert_eq!(cpu.mem_read(0x80), 0x80);
+        assert!(!cpu.status.contains(Status::Zero));
+        assert!(cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_decrement_memory_zero_page() {
+        let mut cpu = Cpu::new();
+        cpu.mem_write(0x80, 0x43);
+        cpu.load_and_run(vec![0xC6, 0x80, 0x00]); // DEC $80, BRK
+        assert_eq!(cpu.mem_read(0x80), 0x42);
+        assert!(!cpu.status.contains(Status::Zero));
+        assert!(!cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_decrement_memory_zero_page_x() {
+        let mut cpu = Cpu::new();
+        cpu.mem_write(0x85, 0x43);
+        cpu.load_and_run(vec![0xA2, 0x05, 0xD6, 0x80, 0x00]); // LDX #$05, DEC $80,X, BRK
+        assert_eq!(cpu.mem_read(0x85), 0x42);
+        assert!(!cpu.status.contains(Status::Zero));
+        assert!(!cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_decrement_memory_absolute() {
+        let mut cpu = Cpu::new();
+        cpu.mem_write(0x1234, 0x43);
+        cpu.load_and_run(vec![0xCE, 0x34, 0x12, 0x00]); // DEC $1234, BRK
+        assert_eq!(cpu.mem_read(0x1234), 0x42);
+        assert!(!cpu.status.contains(Status::Zero));
+        assert!(!cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_decrement_memory_absolute_x() {
+        let mut cpu = Cpu::new();
+        cpu.mem_write(0x1239, 0x43);
+        cpu.load_and_run(vec![0xA2, 0x05, 0xDE, 0x34, 0x12, 0x00]); // LDX #$05, DEC $1234,X, BRK
+        assert_eq!(cpu.mem_read(0x1239), 0x42);
+        assert!(!cpu.status.contains(Status::Zero));
+        assert!(!cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_decrement_memory_underflow() {
+        let mut cpu = Cpu::new();
+        cpu.mem_write(0x80, 0x00);
+        cpu.load_and_run(vec![0xC6, 0x80, 0x00]); // DEC $80, BRK
+        assert_eq!(cpu.mem_read(0x80), 0xFF);
+        assert!(!cpu.status.contains(Status::Zero));
+        assert!(cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_decrement_memory_sets_zero_flag() {
+        let mut cpu = Cpu::new();
+        cpu.mem_write(0x80, 0x01);
+        cpu.load_and_run(vec![0xC6, 0x80, 0x00]); // DEC $80, BRK
+        assert_eq!(cpu.mem_read(0x80), 0x00);
+        assert!(cpu.status.contains(Status::Zero));
+        assert!(!cpu.status.contains(Status::Negative));
+    }
+
+    #[test]
+    fn test_decrement_memory_clears_negative_flag() {
+        let mut cpu = Cpu::new();
+        cpu.mem_write(0x80, 0x81);
+        cpu.load_and_run(vec![0xC6, 0x80, 0x00]); // DEC $80, BRK
+        assert_eq!(cpu.mem_read(0x80), 0x80);
+        assert!(!cpu.status.contains(Status::Zero));
         assert!(cpu.status.contains(Status::Negative));
     }
 }
