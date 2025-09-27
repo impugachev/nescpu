@@ -15,11 +15,14 @@ pub struct OpCode {
 
 impl OpCode {
     fn new(code: u8, instruction: Instruction, len: u8, cycles: u8, addressing_mode: AddressingMode) -> Self {
-        let instruction_type = match len {
-            1 => InstructionType::NoOperand,
-            2 => InstructionType::U8Operand,
-            3 => InstructionType::Jump,
-            _ => panic!("Invalid instruction length"),
+        let instruction_type = match instruction {
+            Instruction::JMP | Instruction::JSR => InstructionType::Jump,
+            // All other instructions follow length-based classification
+            _ => match len {
+                1 => InstructionType::NoOperand,
+                2 | 3 => InstructionType::U8Operand, // 3-byte instructions like LDA absolute are U8Operand
+                _ => panic!("Invalid instruction length"),
+            }
         };
         OpCode {
             code,
@@ -33,7 +36,7 @@ impl OpCode {
     }
 
     fn with_page_penalty(code: u8, instruction: Instruction, len: u8, cycles: u8, mode: AddressingMode) -> Self {
-        let mut opcode = OpCode::new(code, instruction, len, cycles, mode);
+        let mut opcode = Self::new(code, instruction, len, cycles, mode);
         opcode.page_penalty = true;
         opcode
     }
