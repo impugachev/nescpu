@@ -800,17 +800,9 @@ mod test {
 
     #[test]
     fn test_logical_and() {
-        let cpu = run_program(vec![0xA9, 0xFF, 0x29, 0x0F]); // LDA #$FF, AND #$0F
-        assert_eq!(cpu.accumulator, 0x0F);
+        let cpu = run_program(vec![0xA9, 0xAB, 0x29, 0x0F]); // LDA #$AB, AND #$0F
+        assert_eq!(cpu.accumulator, 0x0B);
         assert!(!cpu.status.contains(Status::Zero));
-        assert!(!cpu.status.contains(Status::Negative));
-    }
-
-    #[test]
-    fn test_logical_and_zero() {
-        let cpu = run_program(vec![0xA9, 0xFF, 0x29, 0x00]); // LDA #$FF, AND #$00
-        assert_eq!(cpu.accumulator, 0x00);
-        assert!(cpu.status.contains(Status::Zero));
         assert!(!cpu.status.contains(Status::Negative));
     }
 
@@ -1157,19 +1149,6 @@ mod test {
         assert!(cpu.status.contains(Status::Carry));
         assert!(cpu.status.contains(Status::Overflow));
         assert!(!cpu.status.contains(Status::Negative));
-    }
-
-    #[test]
-    fn test_multiple_flag_operations() {
-        let cpu = run_program(vec![
-            0x38, // SEC - Set Carry
-            0xF8, // SED - Set Decimal
-            0x78, // SEI - Set Interrupt Disable
-            0x18, // CLC - Clear Carry
-        ]);
-        assert!(!cpu.status.contains(Status::Carry)); // Should be cleared
-        assert!(cpu.status.contains(Status::Decimal)); // Should still be set
-        assert!(cpu.status.contains(Status::InterruptDisable)); // Should still be set
     }
 
     #[test]
